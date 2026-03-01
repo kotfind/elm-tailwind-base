@@ -2,7 +2,7 @@
 
 from pathlib import Path
 import shutil
-from duct import cmd, Expression
+from duct import Output, cmd, Expression
 from hashlib import sha256
 from tempfile import NamedTemporaryFile
 from jinja2 import Template
@@ -34,33 +34,24 @@ class BuildError(Exception):
         )
 
 
-def run_cmd(cmd: Expression, component: str) -> None:
-    res = cmd.stderr_capture().unchecked().run()
+def run_cmd(cmd: Expression, component: str) -> Output:
+    ouptut = cmd.stderr_capture().unchecked().run()
+    if ouptut.status != 0:
+        raise BuildError(component, ouptut.status, ouptut.stderr.decode("utf-8"))
+    return ouptut
 
-    if res.status != 0:
-        raise BuildError(component, res.status, res.stderr.decode("utf-8"))
 
+def write_with_hash(dst_name: str, dst_ext: str, contents: bytes) -> Path:
+    hasher = sha256()
+    hasher.update(contents)
+    hash = hasher.hexdigest()
 
-class OutFile:
-    def __init__(self, src_path: Path, dst_name: str, dst_ext: str) -> None:
-        self.src_path_: Path = src_path
-        self.dst_name_ = dst_name
-        self.dst_ext_ = dst_ext
-        self.hash_ = self.calc_hash_()
+    name = f"{dst_name}-{hash}.{dst_ext}"
+    name = Path(name)
 
-        shutil.copy(self.src_path_, self.dst_path_())
+    target(name).write_bytes(contents)
 
-    def calc_hash_(self) -> str:
-        hasher = sha256()
-        hasher.update(self.src_path_.read_bytes())
-        return hasher.hexdigest()
-
-    def dst_path_(self) -> Path:
-        return target(self.filename())
-
-    def filename(self) -> Path:
-        name = f"{self.dst_name_}-{self.hash_}.{self.dst_ext_}"
-        return Path(name)
+    return name
 
 
 # -------------------- Paths --------------------
@@ -92,20 +83,16 @@ def clean_target():
     t.mkdir(parents=True)
 
 
-def build_tailwind() -> OutFile:
+def build_tailwind() -> Path:
     click.secho("Building tailwind...", bold=True)
 
-    out = new_tmp()
+    c = cmd("tailwindcss", "--minify", "--input", src("style.css")).stdout_capture()
+    out = run_cmd(c, "tailwind").stdout
 
-    c = cmd(
-        "tailwindcss", "--minify", "--input", src("style.css"), "--output", out
-    ).stdout_to_stderr()
-    run_cmd(c, "tailwind")
-
-    return OutFile(out, "style", "css")
+    return write_with_hash("style", "css", out)
 
 
-def build_elm(release: bool) -> OutFile:
+def build_elm(release: bool) -> Path:
     click.secho("Building elm...", bold=True)
 
     elm_js = new_tmp(suffix=".js")
@@ -120,7 +107,6 @@ def build_elm(release: bool) -> OutFile:
     ).stdout_to_stderr()
     run_cmd(c, "elm")
 
-    out = new_tmp()
     c = (
         cmd(
             "uglifyjs",
@@ -134,29 +120,29 @@ def build_elm(release: bool) -> OutFile:
                 "--mangle",
             )
         )
-        .stdout_path(out)
+        .stdout_capture()
     )
-    run_cmd(c, "elm")
+    out = run_cmd(c, "elm").stdout
 
-    return OutFile(out, "elm", "js")
+    return write_with_hash("elm", "js", out)
 
 
-def build_js() -> OutFile:
+def build_js() -> Path:
     click.secho("Building js...", bold=True)
 
-    return OutFile(src("main.js"), "main", "js")
+    return write_with_hash("main", "js", src("main.js").read_bytes())
 
 
-def write_index(style_css: OutFile, main_js: OutFile, elm_js: OutFile):
+def write_index(style_css: Path, main_js: Path, elm_js: Path):
     click.secho("Building index.html...", bold=True)
 
     template = Template(src("index.html").read_text())
 
     data = template.render(
         {
-            "style_css": Path("/") / style_css.filename(),
-            "main_js": Path("/") / main_js.filename(),
-            "elm_js": Path("/") / elm_js.filename(),
+            "style_css": Path("/") / style_css,
+            "main_js": Path("/") / main_js,
+            "elm_js": Path("/") / elm_js,
         }
     )
 
