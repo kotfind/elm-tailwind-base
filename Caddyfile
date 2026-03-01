@@ -1,0 +1,32 @@
+{
+    admin off
+    debug
+}
+
+http://localhost:2020 {
+    root target/
+    encode
+
+    @assets path *.js *.css *.jpg *.jpeg *.png *.ico
+    handle @assets {
+        file_server
+    }
+
+    @api path /api/* /api
+    handle @api {
+        respond "api would be here" 200
+    }
+
+    handle {
+        header Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+        header Pragma "no-cache"
+        header Expires "0"
+
+        rewrite /index.html
+        file_server
+    }
+
+    handle_errors 404 {
+        respond "NOT FOUND" 404
+    }
+}
